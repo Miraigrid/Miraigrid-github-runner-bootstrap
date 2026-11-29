@@ -41,6 +41,11 @@ printf 'built without fetching a base image\n' > "$fixture/context/hello"
 docker cp "$fixture/context" "$id:/cache/tmp/context"
 docker exec "$id" docker build -t "$image" /cache/tmp/context
 docker image inspect "$image" >/dev/null
+docker exec "$id" cp /bin/sleep /cache/tmp/Runner.Worker
+docker exec -d "$id" /cache/tmp/Runner.Worker 30
+docker exec "$id" sudo -n --preserve-env=RUNNER_DIR,RUNNER_NAME,CACHE_MAX_MB,MIN_FREE_MB,MIN_FREE_PERCENT \
+  python3 /opt/miraigrid/runtime/maintenance.py idle | python3 -c 'import json,sys; assert json.load(sys.stdin).get("skipped") == "runner job is active"'
+docker exec "$id" pkill -x Runner.Worker
 docker run --rm --network none --entrypoint bash -v "$RUNNER_CACHE_DIR:/cache" \
   -v "$BOOTSTRAP_DIR/tests:/tests:ro" "$RUNNER_IMAGE" /tests/smoke-runtime.sh
 compose up -d --force-recreate runner

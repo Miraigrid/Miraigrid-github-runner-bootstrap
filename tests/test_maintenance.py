@@ -50,9 +50,14 @@ class MaintenanceTests(unittest.TestCase):
         self.env.start()
         self.api = FakeDocker()
         self.policy = m.Maintenance(self.runner, self.cache, 'test-runner', api=self.api)
+        # These fixtures model a runner container with its own PID namespace.
+        # A hosted test job's outer Runner.Worker is not part of the fixture.
+        self.worker = patch.object(self.policy, 'worker_active', return_value=False)
+        self.worker.start()
         self.policy.execute('initialize')
 
     def tearDown(self):
+        self.worker.stop()
         self.env.stop()
         self.temp.cleanup()
 
