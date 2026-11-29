@@ -1,0 +1,45 @@
+name: Validate runner storage and runtime
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell syntax and storage isolation tests
+        run: |
+          for script in install.sh uninstall.sh status.sh runtime/*.sh tests/*.sh; do bash -n "$script"; done
+          python3 -m unittest discover -s tests -v
+          python3 -m py_compile migrate.py manage.py
+      - name: Validate Compose
+        env:
+          RUNNER_DIR: /opt/miraigrid-runners/test
+          RUNNER_CACHE_DIR: /opt/miraigrid-runner-cache/test
+          RUNNER_NAME: test
+          COMPOSE_PROJECT: miraigrid-test
+          DOCKER_GID: "123"
+          BOOTSTRAP_DIR: ${{ github.workspace }}
+        run: |
+          docker compose -f compose.yml -f compose.buildkit.yml config --quiet
+          BUILDKIT_MODE=host docker compose -f compose.yml config --quiet
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build project-matched runtime
+        run: docker buildx build --load -t miraigrid-runner:test .
+      - name: Verify offline toolchains and Chromium
+        run: |
+          docker run --rm --network none --entrypoint bash \
+            -e PLAYWRIGHT_BROWSERS_PATH=/opt/miraigrid/browser-seed \
+            -e TMPDIR=/tmp -v "$PWD/tests:/tests:ro" miraigrid-runner:test /tests/smoke-runtime.sh
+      - name: Verify persistent cache and private BuildKit
+        run: sudo --preserve-env=PATH bash tests/integration-runtime.sh
+      - name: Verify cache migration and rollback with offline registration
+        run: sudo python3 tests/integration-migration.py

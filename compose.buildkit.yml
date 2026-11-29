@@ -1,0 +1,26 @@
+# VM mode only. LXC / host mode does not load this override at all.
+services:
+  runner:
+    environment:
+      BUILDX_BUILDER: ${COMPOSE_PROJECT}
+    depends_on:
+      - buildkit
+    volumes:
+      - buildkit-socket:/run/miraigrid-buildkit
+  buildkit:
+    image: ${BUILDKIT_IMAGE:-moby/buildkit:v0.20.2}
+    privileged: true
+    restart: unless-stopped
+    logging:
+      driver: none
+    command:
+      - --config=/etc/buildkit/buildkitd.toml
+      - --addr=unix:///run/miraigrid-buildkit/buildkitd.sock
+      - --group=${DOCKER_GID}
+    volumes:
+      - ${BOOTSTRAP_DIR:?BOOTSTRAP_DIR is required}/runtime/buildkitd.toml:/etc/buildkit/buildkitd.toml:ro
+      - buildkit-state:/var/lib/buildkit
+      - buildkit-socket:/run/miraigrid-buildkit
+volumes:
+  buildkit-state:
+  buildkit-socket:
