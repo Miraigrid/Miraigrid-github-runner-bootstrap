@@ -23,7 +23,9 @@ jobs:
           COMPOSE_PROJECT: miraigrid-test
           DOCKER_GID: "123"
           BOOTSTRAP_DIR: ${{ github.workspace }}
-        run: docker compose config --quiet
+        run: |
+          docker compose -f compose.yml -f compose.buildkit.yml config --quiet
+          BUILDKIT_MODE=host docker compose -f compose.yml config --quiet
   runtime:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -39,3 +41,5 @@ jobs:
             -e TMPDIR=/tmp -v "$PWD/tests:/tests:ro" miraigrid-runner:test /tests/smoke-runtime.sh
       - name: Verify persistent cache and private BuildKit
         run: sudo --preserve-env=PATH bash tests/integration-runtime.sh
+      - name: Verify cache migration and rollback with offline registration
+        run: sudo python3 tests/integration-migration.py

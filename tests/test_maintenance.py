@@ -45,6 +45,8 @@ class MaintenanceTests(unittest.TestCase):
         self.runner = self.root / 'state'
         self.cache = self.root / 'cache'
         self.runner.mkdir()
+        if os.geteuid() == 0:
+            self.root.chmod(0o755)
         (self.runner / '.runner').write_text(json.dumps({'agentName': 'test-runner'}))
         self.env = patch.dict(os.environ, {'MIN_FREE_MB': '0', 'MIN_FREE_PERCENT': '0', 'CACHE_MAX_MB': '64'}, clear=False)
         self.env.start()
@@ -61,16 +63,18 @@ class MaintenanceTests(unittest.TestCase):
         self.env.stop()
         self.temp.cleanup()
 
-    def workspace(self):
-        ws = self.runner / '_work' / 'miraigrid-frontend' / 'miraigrid-frontend'
+    def workspace(self, repo='miraigrid-frontend'):
+        ws = self.runner / '_work' / repo / repo
         ws.mkdir(parents=True)
-        subprocess.run(['git', 'init', '-q', str(ws)], check=True)
-        (ws / '.gitignore').write_text('/node_modules\ndist/\nbuild/\n')
+        if os.geteuid() == 0:
+            os.chown(ws, 1001, 1001)
+        self.assertEqual(m.git_query(ws, 'init', '-q').returncode, 0)
+        (ws / '.gitignore').write_text('/node_modules\ndist/\nbuild/\n/public/build/\n' + ('/out/\n' if repo != 'miraigrid-tax' else ''))
         (ws / 'build').mkdir()
         (ws / 'build' / 'source.js').write_text('tracked source')
-        subprocess.run(['git', '-C', str(ws), 'add', '.gitignore'], check=True)
-        subprocess.run(['git', '-C', str(ws), 'add', '-f', 'build/source.js'], check=True)
-        os.environ['GITHUB_REPOSITORY'] = 'Miraigrid/miraigrid-frontend'
+        self.assertEqual(m.git_query(ws, 'add', '.gitignore').returncode, 0)
+        self.assertEqual(m.git_query(ws, 'add', '-f', 'build/source.js').returncode, 0)
+        os.environ['GITHUB_REPOSITORY'] = 'Miraigrid/' + repo
         os.environ['GITHUB_WORKSPACE'] = str(ws)
         return ws
 
@@ -94,6 +98,82 @@ class MaintenanceTests(unittest.TestCase):
         self.policy.execute('post')
         self.assertTrue((outside / 'important').exists())
         self.assertFalse((ws / 'node_modules').is_symlink())
+
+    def test_actual_project_outputs_are_removed_but_tracked_tax_outputs_are_kept(self):
+        for repo, outputs in [('miraigrid-frontend', ('out',)), ('paymenter-private', ('public/build',)),
+                              ('miraigrid-tax', ('out', 'miraigrid-tax-amd64.tar'))]:
+            with self.subTest(repo=repo):
+                ws = self.workspace(repo)
+                for output in outputs:
+                    path = ws / output
+                    if output.endswith('.tar'):
+                        path.write_text('image archive')
+                    else:
+                        path.mkdir(parents=True)
+                        (path / 'generated').write_text('compiled output')
+                self.policy.clean_workspace()
+                for output in outputs:
+                    self.assertFalse((ws / output).exists())
+                if repo == 'miraigrid-tax':
+                    tracked = ws / 'miraigrid-tax-amd64.tar'
+                    tracked.write_text('tracked fixture')
+                    self.assertEqual(m.git_query(ws, 'add', tracked.name).returncode, 0)
+                    self.policy.clean_workspace()
+                    self.assertTrue(tracked.exists())
+
+    def test_nested_output_cannot_follow_a_symlink_parent(self):
+        ws = self.workspace('paymenter-private')
+        outside = self.root / 'outside'
+        (outside / 'build').mkdir(parents=True)
+        (outside / 'build' / 'keep').write_text('production')
+        (ws / 'public').symlink_to(outside, target_is_directory=True)
+        self.policy.clean_workspace()
+        self.assertTrue((outside / 'build' / 'keep').exists())
+
+    def test_git_failure_is_reported_instead_of_silently_skipping_cleanup(self):
+        ws = self.workspace()
+        (ws / 'node_modules').mkdir()
+        with patch.object(m, 'git_query', return_value=subprocess.CompletedProcess([], 128, b'', b'dubious ownership')):
+            with self.assertRaisesRegex(RuntimeError, 'inspect workspace index'):
+                self.policy.clean_workspace()
+
+    def test_scratch_and_docker_metadata_do_not_evict_dependency_cache(self):
+        keep = self.cache / 'pnpm-store' / 'keep'
+        keep.write_bytes(b'x' * m.MIB)
+        (self.cache / 'tmp' / 'large').write_bytes(b't' * (3 * m.MIB))
+        (self.cache / 'docker' / 'client').write_bytes(b'd' * m.MIB)
+        self.policy.max_bytes = 2 * m.MIB
+        with patch.object(self.policy, 'disk_ok', return_value=False):
+            self.policy.execute('post')
+        self.assertTrue(keep.exists())
+        self.assertFalse(self.policy.report['evictedCacheBuckets'])
+        self.assertLess(self.policy.dependency_bytes(), 2 * m.MIB)
+
+    def test_browser_retention_uses_recorded_use_instead_of_directory_mtime(self):
+        browser = self.cache / 'playwright' / 'chromium-9999'
+        browser.mkdir()
+        (browser / 'binary').write_bytes(b'x' * m.MIB)
+        previous = time.time() - 30 * 86400
+        os.utime(browser, (previous, previous))
+        self.policy.max_bytes = 1
+        m.write_json(self.cache / '.browser-usage.json', {'chromium-9999': {'firstSeen': previous, 'lastUsed': time.time()}})
+        self.policy.trim_cache()
+        self.assertTrue(browser.exists())
+        os.utime(browser, None)
+        m.write_json(self.cache / '.browser-usage.json', {'chromium-9999': {'firstSeen': previous, 'lastUsed': previous}})
+        self.policy.trim_cache()
+        self.assertFalse(browser.exists())
+
+    def test_frontend_manifest_records_browser_use_before_node_modules_cleanup(self):
+        ws = self.workspace()
+        browser = self.cache / 'playwright' / 'chromium-9999'
+        browser.mkdir()
+        package = ws / 'node_modules' / '.pnpm' / 'playwright-core@1.2.3' / 'node_modules' / 'playwright-core'
+        package.mkdir(parents=True)
+        (package / 'browsers.json').write_text(json.dumps({'browsers': [{'name': 'chromium', 'revision': '9999'}]}))
+        self.policy.execute('post')
+        self.assertFalse((ws / 'node_modules').exists())
+        self.assertGreater(m.read_json(self.cache / '.browser-usage.json', {})['chromium-9999']['lastUsed'], 0)
 
     def test_workspace_outside_own_runner_is_rejected(self):
         os.environ['GITHUB_REPOSITORY'] = 'Miraigrid/miraigrid-frontend'

@@ -25,7 +25,7 @@ COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 rsync procps util-linux ca-certificates git curl jq unzip zip \
       php8.3-cli php8.3-bcmath php8.3-curl php8.3-gd php8.3-mbstring \
-      php8.3-mysql php8.3-xml php8.3-zip libsodium23 \
+      php8.3-mysql php8.3-xml php8.3-zip php8.3-intl libsodium23 \
     && ln -s /usr/local/go/bin/go /usr/local/bin/go \
     && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt \
     && rm -f /usr/local/bin/yarn /usr/local/bin/yarnpkg \

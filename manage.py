@@ -64,6 +64,8 @@ def main():
     if args.action == 'status':
         result = {'name': name, 'running': container['State']['Running'], 'image': container['Config']['Image'],
                   'logging': container['HostConfig']['LogConfig'], 'cache': str(mounted_cache) if mounted_cache else None}
+        environment = dict(value.split('=', 1) for value in container['Config'].get('Env', []) if '=' in value)
+        result['buildkitMode'] = environment.get('BUILDKIT_MODE', 'legacy')
         if mounted_cache and container['State']['Running']:
             p = run(['docker', 'exec', ident, 'sudo', '-n', '--preserve-env=RUNNER_DIR,RUNNER_NAME,CACHE_MAX_MB,MIN_FREE_MB,MIN_FREE_PERCENT',
                      'python3', '/opt/miraigrid/runtime/maintenance.py', 'status'], check=False)
@@ -108,7 +110,7 @@ def main():
         # Compose removes only this project's runner, BuildKit and BuildKit volumes.
         # The dependency cache is a bind mount and remains unless explicitly purged.
         run(['docker', 'compose', '--env-file', str(state / '.miraigrid-bootstrap'), '-p', values['COMPOSE_PROJECT'],
-             '-f', str(ROOT / 'compose.yml'), 'down', '--volumes'])
+             '-f', str(ROOT / 'compose.yml'), '-f', str(ROOT / 'compose.buildkit.yml'), 'down', '--volumes', '--remove-orphans'])
     else:
         run(['docker', 'rm', ident])
     shutil.rmtree(state)

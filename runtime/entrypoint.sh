@@ -7,13 +7,23 @@ fi
 : "${RUNNER_NAME:?RUNNER_NAME is required}"
 sudo -n --preserve-env=RUNNER_DIR,RUNNER_NAME,CACHE_MAX_MB,MIN_FREE_MB,MIN_FREE_PERCENT \
   python3 /opt/miraigrid/runtime/maintenance.py initialize
-if [[ -n "${BUILDX_BUILDER:-}" ]] && ! docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1; then
-  docker buildx create --name "$BUILDX_BUILDER" --driver remote \
-    --driver-opt default-load=true unix:///run/miraigrid-buildkit/buildkitd.sock >/dev/null
-fi
-if [[ -n "${BUILDX_BUILDER:-}" ]]; then
-  timeout 60s docker buildx inspect "$BUILDX_BUILDER" --bootstrap >/dev/null
-fi
+case "${BUILDKIT_MODE:-private}" in
+  private)
+    : "${BUILDX_BUILDER:?Private BuildKit needs a unique builder name}"
+    if ! docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1; then
+      docker buildx create --name "$BUILDX_BUILDER" --driver remote \
+        --driver-opt default-load=true unix:///run/miraigrid-buildkit/buildkitd.sock >/dev/null
+    fi
+    timeout 60s docker buildx inspect "$BUILDX_BUILDER" --bootstrap >/dev/null
+    ;;
+  host)
+    # Explicit LXC opt-out: ordinary jobs can start without a privileged daemon.
+    # Host build cache is outside the private BuildKit GC budget.
+    unset BUILDX_BUILDER
+    docker buildx use default
+    ;;
+  *) echo 'Invalid BUILDKIT_MODE; use private or host.' >&2; exit 1 ;;
+esac
 "$@" &
 listener=$!
 (

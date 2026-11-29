@@ -17,7 +17,10 @@ from urllib.parse import quote, urlencode
 
 MIB = 1024 * 1024
 BUCKETS = ('npm', 'pnpm-store', 'composer', 'go-build', 'go-mod', 'xdg', 'tools')
-OUTPUTS = ('node_modules', 'vendor', '.next', 'dist', 'build', 'coverage', 'test-results', 'playwright-report', '.phpunit.cache')
+OUTPUTS = ('node_modules', 'vendor', '.next', 'dist', 'build', 'out', 'coverage', 'test-results', 'playwright-report', '.phpunit.cache')
+EXTRA_OUTPUTS = {'paymenter-private': ('public/build',), 'miraigrid-tax': ('miraigrid-tax-amd64.tar',)}
+# These exact Tax workflow outputs are not currently in its .gitignore.
+UNIGNORED_OUTPUTS = {'miraigrid-tax': {'out', 'miraigrid-tax-amd64.tar'}}
 REPOS = {'miraigrid-frontend', 'paymenter-private', 'miraigrid-tax'}
 
 
@@ -50,6 +53,19 @@ def allocated(path):
                 seen.add(identity)
                 total += st.st_blocks * 512
     return total
+
+
+def git_query(workspace, *arguments):
+    # Hooks run under sudo; Git must read the repository as its runner owner.
+    # Do not trust root's Git configuration or inherited Git path overrides.
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
+    identity = {}
+    if os.geteuid() == 0:
+        identity = {'user': 1001, 'group': 1001, 'extra_groups': []}
+        env['HOME'] = '/home/runner'
+    return subprocess.run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+                           '-C', str(workspace), *arguments], capture_output=True, timeout=10, env=env, **identity)
 
 
 def remove_tree(path):
@@ -138,6 +154,13 @@ class Maintenance:
     def seed(self):
         if not self.apply:
             return
+        temporary = self.runner / '_work' / '_temp'
+        if temporary.resolve() != temporary:
+            raise ValueError('Runner temporary directory must not contain symlinks')
+        temporary.mkdir(parents=True, exist_ok=True)
+        if os.geteuid() == 0:
+            os.chown(temporary.parent, 1001, 1001)
+            os.chown(temporary, 1001, 1001)
         for bucket in (*BUCKETS, 'playwright', 'docker', 'tmp'):
             path = self.cache / bucket
             if path.is_symlink():
@@ -194,7 +217,7 @@ class Maintenance:
         if self.apply:
             write_json(self.cache / '.usage.json', usage)
 
-    def clean_workspace(self):
+    def workspace(self):
         repo = os.environ.get('GITHUB_REPOSITORY', '')
         parts = repo.split('/')
         if len(parts) != 2 or parts[0].lower() != 'miraigrid' or parts[1] not in REPOS:
@@ -212,14 +235,30 @@ class Maintenance:
             raise ValueError('Workspace is outside this runner')
         if len(relative.parts) != 2 or relative.parts != (parts[1], parts[1]):
             raise ValueError('Unexpected workspace layout')
-        for name in OUTPUTS:
+        return workspace
+
+    def clean_workspace(self):
+        workspace = self.workspace()
+        if workspace is None:
+            return
+        repo = os.environ['GITHUB_REPOSITORY'].split('/')[-1]
+        for name in (*OUTPUTS, *EXTRA_OUTPUTS.get(repo, ())):
             target = workspace / name
             if not target.exists() and not target.is_symlink():
                 continue
-            # Build/source directories with tracked files must never be removed.
-            tracked = subprocess.run(['git', '-C', str(workspace), 'ls-files', '--', name], capture_output=True, timeout=10)
-            ignored = subprocess.run(['git', '-C', str(workspace), 'check-ignore', '-q', '--', name], capture_output=True, timeout=10)
-            if tracked.returncode != 0 or tracked.stdout or ignored.returncode != 0:
+            # Nested outputs must never traverse a symlink parent, even if its
+            # destination is another directory inside the same checkout.
+            if any(p.is_symlink() for p in target.parents if p != workspace and workspace in p.parents):
+                continue
+            tracked = git_query(workspace, 'ls-files', '--', name)
+            if tracked.returncode:
+                raise RuntimeError('Cannot inspect workspace index as runner; no cleanup is safe')
+            if tracked.stdout:
+                continue
+            ignored = git_query(workspace, 'check-ignore', '-q', '--', name)
+            if ignored.returncode not in (0, 1):
+                raise RuntimeError('Cannot inspect workspace ignore rules as runner')
+            if ignored.returncode and name not in UNIGNORED_OUTPUTS.get(repo, set()):
                 continue
             if self.apply:
                 if target.is_dir() and not target.is_symlink():
@@ -270,17 +309,45 @@ class Maintenance:
             removed += 1
         self.report['removedTemporaryEntries'] = removed
 
-    def trim_cache(self):
+    def dependency_bytes(self):
+        # Scratch space and Docker client configuration are not dependency cache.
+        return sum(allocated(self.cache / bucket) for bucket in (*BUCKETS, 'playwright'))
+
+    def browser_usage(self, record_job=False):
+        path = self.cache / '.browser-usage.json'
+        usage = read_json(path, {})
+        now = time.time()
+        for browser in (self.cache / 'playwright').iterdir():
+            if browser.is_dir() and not browser.is_symlink():
+                usage.setdefault(browser.name, {'firstSeen': now, 'lastUsed': 0})
+        if record_job and os.environ.get('GITHUB_REPOSITORY', '').lower() == 'miraigrid/miraigrid-frontend':
+            workspace = self.workspace()
+            if workspace:
+                modules = workspace / 'node_modules'
+                manifests = [modules / 'playwright-core/browsers.json']
+                manifests += list((modules / '.pnpm').glob('playwright-core@*/node_modules/playwright-core/browsers.json'))
+                for manifest in manifests:
+                    if not manifest.resolve().is_relative_to(workspace.resolve()) or not manifest.is_file():
+                        continue
+                    for browser in read_json(manifest, {}).get('browsers', []):
+                        key = str(browser.get('name', '')).replace('-', '_') + '-' + str(browser.get('revision', ''))
+                        if key in usage:
+                            usage[key]['lastUsed'] = now
+        if self.apply:
+            write_json(path, usage)
+        return usage
+
+    def trim_cache(self, reclaim_for_disk=True):
         usage = read_json(self.cache / '.usage.json', {})
         candidates = sorted(BUCKETS, key=lambda bucket: usage.get(bucket, 0))
-        projected = allocated(self.cache)
+        projected = self.dependency_bytes()
         disk = shutil.disk_usage(self.cache)
         reclaimed = 0
         def enough():
             if self.apply:
-                return allocated(self.cache) <= self.max_bytes and self.disk_ok()
+                return self.dependency_bytes() <= self.max_bytes and (not reclaim_for_disk or self.disk_ok())
             free = disk.free + reclaimed
-            return projected <= self.max_bytes and free >= self.min_free and free * 100 >= disk.total * self.min_percent
+            return projected <= self.max_bytes and (not reclaim_for_disk or (free >= self.min_free and free * 100 >= disk.total * self.min_percent))
         for bucket in candidates:
             if enough():
                 break
@@ -299,18 +366,21 @@ class Maintenance:
                 reclaimed += size
         # Browser downloads not supplied by the current image are whole version
         # directories. Only retire a version unused for seven days, never seed links.
+        browsers = self.browser_usage()
         for path in (self.cache / 'playwright').iterdir():
             if enough():
                 break
-            if path.is_dir() and not path.is_symlink() and path.stat().st_mtime < time.time() - 7 * 86400:
+            usage = browsers.get(path.name, {})
+            last_used = usage.get('lastUsed') or usage.get('firstSeen', time.time())
+            if path.is_dir() and not path.is_symlink() and last_used < time.time() - 7 * 86400:
+                size = allocated(path)
                 if self.apply:
                     remove_tree(path)
                 self.report['evictedCacheBuckets'].append('playwright/' + path.name)
-                size = allocated(path) if not self.apply else 0
                 projected -= size
                 reclaimed += size
         self.seed()
-        self.report['cacheMiB'] = round(allocated(self.cache) / MIB, 1)
+        self.report['cacheMiB'] = round(self.dependency_bytes() / MIB, 1)
         self.report['diskFreeMiB'] = round(shutil.disk_usage(self.cache).free / MIB, 1)
 
     def clean_docker(self, idle=False):
@@ -383,12 +453,16 @@ class Maintenance:
             self.seed()
             if action == 'pre':
                 self.mark_usage()
+            if action == 'post':
+                self.browser_usage(record_job=True)
             if action in ('post', 'plan'):
                 self.clean_workspace()
             self.clean_diagnostics()
             if action in ('initialize', 'idle', 'plan'):
                 self.clean_temporary()
-            self.trim_cache()
+            # Runner cleans its _work/_temp after this hook and before the next
+            # job. Do not evict healthy caches for a finishing job's scratch data.
+            self.trim_cache(reclaim_for_disk=action != 'post')
             try:
                 if action in ('post', 'idle', 'plan'):
                     self.clean_docker(idle=action in ('idle', 'plan'))
@@ -406,7 +480,7 @@ def main():
     policy = Maintenance(os.environ['RUNNER_DIR'], apply=args.action not in ('plan', 'status'))
     if args.action == 'status':
         policy.validate()
-        print(json.dumps({'cacheMiB': round(allocated(policy.cache) / MIB, 1), 'diskOK': policy.disk_ok(), 'workerActive': policy.worker_active()}))
+        print(json.dumps({'cacheMiB': round(policy.dependency_bytes() / MIB, 1), 'diskOK': policy.disk_ok(), 'workerActive': policy.worker_active()}))
     else:
         print(json.dumps(policy.execute(args.action)))
 

@@ -5,6 +5,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ORG=Miraigrid
 API_VERSION=2026-03-10
 RUNNER_IMAGE="${RUNNER_IMAGE:-}"
+BUILDKIT_MODE="${BUILDKIT_MODE:-}"
+BUILDKIT_IMAGE="${BUILDKIT_IMAGE:-}"
 RUNNER_ROOT=/opt/miraigrid-runners
 CACHE_ROOT=/opt/miraigrid-runner-cache
 RUNNER_NAME=""
@@ -15,7 +17,7 @@ MIN_FREE_PERCENT="${MIN_FREE_PERCENT:-}"
 
 usage() {
   cat <<'EOF'
-Usage: sudo ./install.sh --name NAME [--labels LABELS] [--image IMAGE]
+Usage: sudo ./install.sh --name NAME [--labels LABELS] [--image IMAGE] [--buildkit private|host]
                          [--cache-max-mb MB] [--min-free-mb MB]
 
 Every runner has private state and persistent dependency caches.
@@ -27,6 +29,7 @@ while [[ $# -gt 0 ]]; do
     --name) RUNNER_NAME="${2:?missing name}"; shift 2 ;;
     --labels) RUNNER_LABELS="${2:?missing labels}"; shift 2 ;;
     --image) RUNNER_IMAGE="${2:?missing image}"; shift 2 ;;
+    --buildkit) BUILDKIT_MODE="${2:?missing BuildKit mode}"; shift 2 ;;
     --cache-max-mb) CACHE_MAX_MB="${2:?missing cache budget}"; shift 2 ;;
     --min-free-mb) MIN_FREE_MB="${2:?missing free disk threshold}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -56,11 +59,16 @@ if [[ -f "$META_FILE" ]]; then
     echo 'Existing metadata needs cache migration before an upgrade.' >&2; exit 1;
   }
   RUNNER_IMAGE="${RUNNER_IMAGE:-$(stored RUNNER_IMAGE)}"
+  BUILDKIT_MODE="${BUILDKIT_MODE:-$(stored BUILDKIT_MODE)}"
+  BUILDKIT_IMAGE="${BUILDKIT_IMAGE:-$(stored BUILDKIT_IMAGE)}"
   COMPOSE_PROJECT="$(stored COMPOSE_PROJECT)"
   MIN_FREE_MB="${MIN_FREE_MB:-$(stored MIN_FREE_MB)}"
   MIN_FREE_PERCENT="${MIN_FREE_PERCENT:-$(stored MIN_FREE_PERCENT)}"
 fi
 RUNNER_IMAGE="${RUNNER_IMAGE:-ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r1}"
+BUILDKIT_MODE="${BUILDKIT_MODE:-private}"
+BUILDKIT_IMAGE="${BUILDKIT_IMAGE:-moby/buildkit:v0.20.2}"
+[[ "$BUILDKIT_MODE" == private || "$BUILDKIT_MODE" == host ]] || { echo 'BuildKit mode must be private or host.' >&2; exit 1; }
 MIN_FREE_MB="${MIN_FREE_MB:-5120}"
 MIN_FREE_PERCENT="${MIN_FREE_PERCENT:-20}"
 [[ "$COMPOSE_PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo 'Invalid Compose project.' >&2; exit 1; }
@@ -97,6 +105,9 @@ if ! docker image inspect "$RUNNER_IMAGE" >/dev/null 2>&1; then
   docker pull "$RUNNER_IMAGE" || { echo 'Publish the runtime workflow or build this Dockerfile before installing.' >&2; exit 1; }
 fi
 docker run --rm --entrypoint python3 "$RUNNER_IMAGE" -c 'import pathlib; assert pathlib.Path("/opt/miraigrid/runtime/maintenance.py").is_file()'
+if [[ "$BUILDKIT_MODE" == private ]] && ! docker image inspect "$BUILDKIT_IMAGE" >/dev/null 2>&1; then
+  docker pull "$BUILDKIT_IMAGE"
+fi
 mkdir -p "$RUNNER_DIR" "$RUNNER_CACHE_DIR"
 [[ ! -L "$RUNNER_DIR" && ! -L "$RUNNER_CACHE_DIR" ]] || { echo 'Runner/cache roots cannot be symlinks.' >&2; exit 1; }
 python3 - "$RUNNER_DIR" "$RUNNER_CACHE_DIR" <<'PY'
@@ -116,7 +127,7 @@ fi
 chown 1001:1001 "$RUNNER_CACHE_DIR"
 DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
 BOOTSTRAP_DIR="$SCRIPT_DIR"
-export RUNNER_DIR RUNNER_NAME RUNNER_CACHE_DIR COMPOSE_PROJECT RUNNER_IMAGE DOCKER_GID CACHE_MAX_MB MIN_FREE_MB MIN_FREE_PERCENT RUNNER_LABELS BOOTSTRAP_DIR
+export RUNNER_DIR RUNNER_NAME RUNNER_CACHE_DIR COMPOSE_PROJECT RUNNER_IMAGE DOCKER_GID CACHE_MAX_MB MIN_FREE_MB MIN_FREE_PERCENT RUNNER_LABELS BOOTSTRAP_DIR BUILDKIT_MODE BUILDKIT_IMAGE
 cat > "$META_FILE" <<EOF
 RUNNER_NAME=${RUNNER_NAME}
 RUNNER_SLUG=${RUNNER_SLUG}
@@ -125,13 +136,17 @@ RUNNER_DIR=${RUNNER_DIR}
 RUNNER_CACHE_DIR=${RUNNER_CACHE_DIR}
 RUNNER_IMAGE=${RUNNER_IMAGE}
 BOOTSTRAP_DIR=${BOOTSTRAP_DIR}
+BUILDKIT_MODE=${BUILDKIT_MODE}
+BUILDKIT_IMAGE=${BUILDKIT_IMAGE}
 DOCKER_GID=${DOCKER_GID}
 CACHE_MAX_MB=${CACHE_MAX_MB}
 MIN_FREE_MB=${MIN_FREE_MB}
 MIN_FREE_PERCENT=${MIN_FREE_PERCENT}
 EOF
 chmod 600 "$META_FILE"
-compose() { docker compose --env-file "$META_FILE" -p "$COMPOSE_PROJECT" -f "$SCRIPT_DIR/compose.yml" "$@"; }
+COMPOSE_FILES=(-f "$SCRIPT_DIR/compose.yml")
+if [[ "$BUILDKIT_MODE" == private ]]; then COMPOSE_FILES+=(-f "$SCRIPT_DIR/compose.buildkit.yml"); fi
+compose() { docker compose --env-file "$META_FILE" -p "$COMPOSE_PROJECT" "${COMPOSE_FILES[@]}" "$@"; }
 compose config --quiet
 if [[ ! -f "$RUNNER_DIR/.runner" ]]; then
   if [[ -z "${GITHUB_ADMIN_TOKEN:-}" ]]; then
@@ -155,6 +170,6 @@ if [[ -f "$RUNNER_DIR/.runner" ]]; then
     fi
   done < <(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" --filter label=com.docker.compose.service=runner)
 fi
-compose up -d runner
+compose up -d --remove-orphans runner
 compose ps runner
 echo "Runner ${RUNNER_NAME} started. Use status.sh --name ${RUNNER_NAME} for storage status."

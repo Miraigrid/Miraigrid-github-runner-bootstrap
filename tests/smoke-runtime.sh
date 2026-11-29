@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-php -r '$required=["bcmath","curl","gd","mbstring","pdo_mysql","openssl","tokenizer","xml","zip"]; foreach($required as $x) {if(!extension_loaded($x)) exit(1);} echo PHP_VERSION,"\n";'
+php -r '$required=["bcmath","curl","gd","intl","mbstring","pdo_mysql","openssl","tokenizer","xml","zip"]; foreach($required as $x) {if(!extension_loaded($x)) exit(1);} echo PHP_VERSION,"\n";'
 composer --version
 node --version
 go version
