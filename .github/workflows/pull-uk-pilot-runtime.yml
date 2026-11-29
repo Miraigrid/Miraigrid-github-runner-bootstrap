@@ -1,0 +1,31 @@
+name: Pull UK pilot runtime
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: uk-pilot-runtime-pull
+  cancel-in-progress: false
+jobs:
+  pull:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, X64, miraigrid-pilot-uk]
+    timeout-minutes: 20
+    steps:
+      - name: Pull published runtime using temporary job authorization
+        shell: bash
+        env:
+          PACKAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_USER: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = leaseweb-GB
+          export DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/ghcr-pull.XXXXXX")"
+          cleanup() { docker logout ghcr.io >/dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"; rmdir "$DOCKER_CONFIG"; }
+          trap cleanup EXIT
+          printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io -u "$PACKAGE_USER" --password-stdin
+          unset PACKAGE_TOKEN
+          docker pull ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r1
+          docker pull moby/buildkit:v0.20.2
+          docker image inspect ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r1 --format '{{json .RepoDigests}}'
