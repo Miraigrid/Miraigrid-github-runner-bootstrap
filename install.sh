@@ -165,9 +165,7 @@ fi
 if [[ -f "$RUNNER_DIR/.runner" ]]; then
   while read -r id; do
     [[ -n "$id" ]] || continue
-    if docker top "$id" -eo comm 2>/dev/null | grep -qx Runner.Worker; then
-      echo 'Runner has an active job; retry in an idle maintenance window.' >&2; exit 1
-    fi
+    python3 "$SCRIPT_DIR/runner_processes.py" "$id" || exit 1
   done < <(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" --filter label=com.docker.compose.service=runner)
 fi
 compose up -d --remove-orphans runner
