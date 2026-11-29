@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import urllib.request
+from runner_processes import worker_active
 
 ROOT = Path(__file__).resolve().parent
 
@@ -80,7 +81,7 @@ def main():
                  'python3', '/opt/miraigrid/runtime/maintenance.py', 'idle' if args.apply else 'plan'])
         print(p.stdout, end='')
         return
-    if container['State']['Running'] and 'Runner.Worker' in run(['docker', 'top', ident, '-eo', 'comm']).stdout.splitlines():
+    if container['State']['Running'] and worker_active(ident):
         raise RuntimeError('Runner has an active job; removal was not started')
     token = os.environ.get('GITHUB_ADMIN_TOKEN') or getpass.getpass('GitHub PAT (organization self-hosted runners: Read and write): ')
     request = urllib.request.Request('https://api.github.com/orgs/Miraigrid/actions/runners/remove-token', data=b'', method='POST',

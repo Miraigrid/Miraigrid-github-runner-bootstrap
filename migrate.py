@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from runner_processes import worker_active as active
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_IMAGE = 'ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r1'
@@ -37,11 +38,6 @@ def command(args, timeout=120, check=True):
 
 def inspect(name):
     return json.loads(command(['docker', 'inspect', name]).stdout)[0]
-
-
-def active(name):
-    p = command(['docker', 'top', name, '-eo', 'comm'], check=False)
-    return p.returncode == 0 and 'Runner.Worker' in p.stdout.splitlines()
 
 
 def require_running(container):
