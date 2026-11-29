@@ -1,12 +1,51 @@
 services:
   runner:
-    image: ${RUNNER_IMAGE:-ghcr.io/actions/actions-runner:latest}
+    image: ${RUNNER_IMAGE:-ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r1}
     restart: unless-stopped
     init: true
+    depends_on:
+      - buildkit
     working_dir: ${RUNNER_DIR}
+    stop_grace_period: 2m
+    logging:
+      driver: none
+    environment:
+      RUNNER_DIR: ${RUNNER_DIR}
+      RUNNER_NAME: ${RUNNER_NAME}
+      CACHE_MAX_MB: ${CACHE_MAX_MB:-6144}
+      MIN_FREE_MB: ${MIN_FREE_MB:-5120}
+      MIN_FREE_PERCENT: ${MIN_FREE_PERCENT:-20}
+      BUILDX_BUILDER: ${COMPOSE_PROJECT}
+      DOCKER_CONFIG: /cache/docker
+      RUNNER_LOGSIZE: "1"
+      RUNNER_LOGRETENTION: "1"
+      WORKER_LOGSIZE: "1"
+      WORKER_LOGRETENTION: "1"
+      ACTIONS_RUNNER_HOOK_JOB_STARTED: /opt/miraigrid/runtime/job-started.sh
+      ACTIONS_RUNNER_HOOK_JOB_COMPLETED: /opt/miraigrid/runtime/job-completed.sh
     group_add:
       - "${DOCKER_GID}"
     volumes:
       - ${RUNNER_DIR}:${RUNNER_DIR}
       - /var/run/docker.sock:/var/run/docker.sock
+      - ${RUNNER_CACHE_DIR:?RUNNER_CACHE_DIR is required}:/cache
+      - buildkit-socket:/run/miraigrid-buildkit
     command: ["./run.sh"]
+  buildkit:
+    image: ${BUILDKIT_IMAGE:-moby/buildkit:v0.20.2}
+    privileged: true
+    restart: unless-stopped
+    logging:
+      driver: none
+    command:
+      - --config=/etc/buildkit/buildkitd.toml
+      - --addr=unix:///run/miraigrid-buildkit/buildkitd.sock
+      - --group=${DOCKER_GID}
+    volumes:
+      - ${BOOTSTRAP_DIR:?BOOTSTRAP_DIR is required}/runtime/buildkitd.toml:/etc/buildkit/buildkitd.toml:ro
+      - buildkit-state:/var/lib/buildkit
+      - buildkit-socket:/run/miraigrid-buildkit
+volumes:
+  buildkit-state:
+  buildkit-socket:
+
