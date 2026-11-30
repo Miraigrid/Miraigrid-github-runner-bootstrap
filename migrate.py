@@ -14,7 +14,7 @@ import time
 from runner_processes import worker_active as active
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_IMAGE = 'ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r1'
+DEFAULT_IMAGE = 'ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r2'
 DEFAULT_BUILDKIT_IMAGE = 'moby/buildkit:v0.20.2'
 CACHE_SOURCES = {
     '/home/runner/.npm': 'npm',

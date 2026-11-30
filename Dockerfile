@@ -25,7 +25,7 @@ COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 rsync procps util-linux ca-certificates git curl jq unzip zip \
       php8.3-cli php8.3-bcmath php8.3-curl php8.3-gd php8.3-mbstring \
-      php8.3-mysql php8.3-xml php8.3-zip php8.3-intl libsodium23 \
+      php8.3-mysql php8.3-sqlite3 php8.3-xml php8.3-zip php8.3-intl libsodium23 \
     && ln -s /usr/local/go/bin/go /usr/local/bin/go \
     && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt \
     && rm -f /usr/local/bin/yarn /usr/local/bin/yarnpkg \
@@ -34,6 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && npm install --prefix /opt/miraigrid/playwright-package --no-audit --no-fund playwright@${PLAYWRIGHT_VERSION} \
     && PLAYWRIGHT_BROWSERS_PATH=/opt/miraigrid/browser-seed \
        /opt/miraigrid/playwright-package/node_modules/.bin/playwright install --with-deps chromium \
+    && php -r 'foreach (["intl", "pdo_mysql", "pdo_sqlite", "sqlite3"] as $extension) { if (!extension_loaded($extension)) exit(1); } $db = new PDO("sqlite::memory:"); if ($db->query("SELECT 1")->fetchColumn() != 1) exit(1);' \
     && test "$(node -v)" = "v${NODE_VERSION}" && go version | grep -F "go${GO_VERSION} " \
     && toolarch="${TARGETARCH}" && if [ "$toolarch" = amd64 ]; then toolarch=x64; fi \
     && mkdir -p /opt/hostedtoolcache/node/${NODE_VERSION}/${toolarch} /opt/hostedtoolcache/go/${GO_VERSION}/${toolarch} \

@@ -65,7 +65,7 @@ if [[ -f "$META_FILE" ]]; then
   MIN_FREE_MB="${MIN_FREE_MB:-$(stored MIN_FREE_MB)}"
   MIN_FREE_PERCENT="${MIN_FREE_PERCENT:-$(stored MIN_FREE_PERCENT)}"
 fi
-RUNNER_IMAGE="${RUNNER_IMAGE:-ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r1}"
+RUNNER_IMAGE="${RUNNER_IMAGE:-ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r2}"
 BUILDKIT_MODE="${BUILDKIT_MODE:-private}"
 BUILDKIT_IMAGE="${BUILDKIT_IMAGE:-moby/buildkit:v0.20.2}"
 [[ "$BUILDKIT_MODE" == private || "$BUILDKIT_MODE" == host ]] || { echo 'BuildKit mode must be private or host.' >&2; exit 1; }
