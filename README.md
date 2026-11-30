@@ -34,12 +34,12 @@
 | 项目 | 预装 |
 | --- | --- |
 | `miraigrid-frontend` | Node 20.19.5、pnpm 10.15.1、Playwright 1.55.0 对应的 Chromium 和系统依赖 |
-| `paymenter-private` | PHP 8.3、bcmath / curl / gd / intl / mbstring / pdo_mysql / openssl / tokenizer / xml / zip、Composer 2.8.12、Node 20 |
+| `paymenter-private` | PHP 8.3、bcmath / curl / gd / intl / mbstring / pdo_mysql / pdo_sqlite / sqlite3 / openssl / tokenizer / xml / zip、Composer 2.8.12、Node 20 |
 | `miraigrid-tax` | Go 1.23.12 |
 
 基于官方 `ghcr.io/actions/actions-runner:2.338.2`，保留 Runner 自更新。Node / Go 接入 `setup-node` / `setup-go` 工具缓存，匹配版本且未开启 `check-latest` 时可复用。项目升级版本后需同步升级镜像。
 
-本仓库不删除应用 workflow 的安装步骤：重复执行 apt / PHP setup 仍可能访问网络。Playwright 版本一致时可直接使用预装浏览器。Docker 自动回收还需要下面的归属标签。
+应用 workflow 应检测所需 PHP 扩展和浏览器是否已就绪，再决定是否执行安装回退。`2026.11-r2` 预装 SQLite 的 PDO 驱动和 sqlite3 扩展，并在构建与 smoke test 中实际执行内存数据库查询，避免新 Runner 首次跑 PHP 套件时因 SQLite 缺失而重复安装。Playwright 版本一致且实际启动检测通过时可直接使用预装浏览器。Docker 自动回收还需要下面的归属标签。
 
 ## 要求
 
@@ -53,7 +53,7 @@
 
 ## 镜像发布
 
-审核合并后，在 `main` 手动运行 **Publish runner runtime**，输入新版本如 `2026.11-r1`，发布到 `ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r1`。已存在版本不能覆盖，更新时递增版本。GHCR 包须对 VPS 可拉取（公开包或配置只读包权限）。安装用管理 PAT 不用于镜像登录，也不保存到主机。
+审核合并后，在 `main` 手动运行 **Publish runner runtime**，输入新版本如 `2026.11-r2`，发布到 `ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r2`。已存在版本不能覆盖，更新时递增版本。GHCR 包须对 VPS 可拉取（公开包或配置只读包权限）。安装用管理 PAT 不用于镜像登录，也不保存到主机。更新默认镜像不会自动升级既有容器；现有 Runner 需显式传入 `--image`，保留注册、状态目录和依赖缓存后逐台重建。
 
 可先在测试主机本地构建，无需发布：
 

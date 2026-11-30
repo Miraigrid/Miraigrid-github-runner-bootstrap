@@ -1,6 +1,6 @@
 services:
   runner:
-    image: ${RUNNER_IMAGE:-ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r1}
+    image: ${RUNNER_IMAGE:-ghcr.io/miraigrid/miraigrid-runner-runtime:2026.11-r2}
     restart: unless-stopped
     init: true
     working_dir: ${RUNNER_DIR}

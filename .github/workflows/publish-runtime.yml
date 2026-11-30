@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Immutable runtime version, for example 2026.11-r1
+        description: Immutable runtime version, for example 2026.11-r2
         required: true
-        default: 2026.11-r1
+        default: 2026.11-r2
 permissions:
   contents: read
   packages: write
